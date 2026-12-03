@@ -1,0 +1,51 @@
+{
+  "manifest_version": 3,
+  "name": "Lesson Shots",
+  "version": "1.0.0",
+  "description": "Side panel to capture YouTube video frames, organize them in series, crop, reorder, annotate and export to a single PDF.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": ["sidePanel", "storage", "scripting", "unlimitedStorage"],
+  "host_permissions": ["*://*.youtube.com/*"],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["db.js", "background.js"]
+  },
+  "action": {
+    "default_title": "Open Lesson Shots",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "sidebar_action": {
+    "default_title": "Lesson Shots",
+    "default_panel": "sidepanel.html",
+    "default_icon": "icons/icon48.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://*.youtube.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "capture-screenshot": {
+      "suggested_key": { "default": "Alt+Shift+S" },
+      "description": "Capture the current YouTube video frame"
+    }
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "lesson-shots@local.extension",
+      "strict_min_version": "121.0"
+    }
+  }
+}
