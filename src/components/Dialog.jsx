@@ -4,7 +4,7 @@ import { btn, btnPrimary, btnDangerSolid, field } from '../lib/env.js';
 export function Overlay({ children, wide }) {
   return (
     <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/50 p-2.5 backdrop-blur-[2px]">
-      <div className={`max-h-[95vh] w-full overflow-auto rounded-2xl border border-line bg-paper p-4 shadow-xl ${wide ? '' : 'max-w-md'}`}>
+      <div className={`max-h-[95vh] w-full overflow-auto break-words rounded-2xl border border-line bg-paper p-4 shadow-xl ${wide ? '' : 'max-w-md'}`}>
         {children}
       </div>
     </div>

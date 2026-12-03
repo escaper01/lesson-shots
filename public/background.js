@@ -28,8 +28,8 @@ async function findVideoTab() {
   return yt[0];
 }
 
-async function askTab(tabId) {
-  const send = () => api.tabs.sendMessage(tabId, { type: 'ls-capture' });
+async function askTab(tabId, message) {
+  const send = () => api.tabs.sendMessage(tabId, message);
   try {
     return await send();
   } catch (e) {
@@ -52,7 +52,7 @@ async function doCapture() {
   const tab = await findVideoTab();
   if (!tab) return { error: 'Open a YouTube video tab first (it must be the active tab).' };
   let res;
-  try { res = await askTab(tab.id); } catch (e) { return { error: 'Cannot reach the YouTube page. Try reloading it.' }; }
+  try { res = await askTab(tab.id, { type: 'ls-capture' }); } catch (e) { return { error: 'Cannot reach the YouTube page. Try reloading it.' }; }
   if (!res || res.error) return { error: (res && res.error) || 'Capture failed.' };
 
   const blob = await (await fetch(res.dataUrl)).blob();
@@ -65,11 +65,18 @@ async function doCapture() {
   return { ok: true, id: shot.id };
 }
 
+async function doSeek(seconds) {
+  const tab = await findVideoTab();
+  if (!tab) return { error: 'Open a YouTube video tab first (it must be the active tab).' };
+  try { return (await askTab(tab.id, { type: 'ls-seek', seconds })) || { error: 'Could not move the video.' }; }
+  catch (e) { return { error: 'Cannot reach the YouTube page. Try reloading it.' }; }
+}
+
 api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg && msg.type === 'capture') {
-    doCapture().then(sendResponse, (e) => sendResponse({ error: String(e && e.message || e) }));
-    return true;
-  }
+  const job = msg && msg.type === 'capture' ? doCapture() : msg && msg.type === 'seek' ? doSeek(msg.seconds) : null;
+  if (!job) return;
+  job.then(sendResponse, (e) => sendResponse({ error: String(e && e.message || e) }));
+  return true;
 });
 
 api.commands.onCommand.addListener(async (command) => {

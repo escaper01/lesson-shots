@@ -1,8 +1,10 @@
 /* Content script: grabs the current frame of the YouTube <video> element. */
 (() => {
-  if (window.__lessonShotsLoaded) return;
-  window.__lessonShotsLoaded = true;
   const api = globalThis.browser ?? chrome;
+  // Re-injection (e.g. after the extension is reloaded) replaces any previous listener.
+  if (window.__lessonShotsListener) {
+    try { api.runtime.onMessage.removeListener(window.__lessonShotsListener); } catch {}
+  }
 
   function findVideo() {
     const vids = [...document.querySelectorAll('video')].filter((v) => v.videoWidth > 0 && v.videoHeight > 0);
@@ -48,8 +50,17 @@
     };
   }
 
-  api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    if (!msg || msg.type !== 'ls-capture') return;
-    try { sendResponse(capture()); } catch (e) { sendResponse({ error: String((e && e.message) || e) }); }
-  });
+  function seekBy(seconds) {
+    const video = findVideo();
+    if (!video) return { error: 'No playable video found on this page.' };
+    video.currentTime = Math.max(0, video.currentTime + seconds);
+    return { ok: true, time: video.currentTime };
+  }
+
+  window.__lessonShotsListener = (msg, _sender, sendResponse) => {
+    if (!msg || (msg.type !== 'ls-capture' && msg.type !== 'ls-seek')) return;
+    try { sendResponse(msg.type === 'ls-seek' ? seekBy(msg.seconds) : capture()); }
+    catch (e) { sendResponse({ error: String((e && e.message) || e) }); }
+  };
+  api.runtime.onMessage.addListener(window.__lessonShotsListener);
 })();

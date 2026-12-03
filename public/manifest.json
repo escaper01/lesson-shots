@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Lesson Shots",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Side panel to capture YouTube video frames, organize them in series, crop, reorder, annotate and export to a single PDF.",
   "icons": {
     "16": "icons/icon16.png",

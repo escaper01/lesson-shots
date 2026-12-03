@@ -27,7 +27,7 @@ export default function Cropper({ shot, onCancel, onApply, onReset, onError }) {
     ctx.fillRect(0, 0, dw, y); ctx.fillRect(0, y + h, dw, dh - y - h);
     ctx.fillRect(0, y, x, h); ctx.fillRect(x + w, y, dw - x - w, h);
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.strokeRect(x, y, w, h);
-    ctx.fillStyle = '#7c5cfc';
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--brand').trim();
     handles().forEach(([hx, hy]) => ctx.fillRect(hx - 5, hy - 5, 10, 10));
   };
 

@@ -64,12 +64,14 @@ const PDFExport = (() => {
     return { bytes: await canvasToBytes(canvas), pxW: canvas.width, pxH: canvas.height, wPt: canvas.width / SCALE, hPt: canvas.height / SCALE };
   }
 
-  /* Low-level PDF writer. page = {w, h, images:[{bytes,pxW,pxH,x,y,w,h}], links:[{x,y,w,h,uri}]} (y from top) */
-  function writePdf(pages) {
+  /* Low-level PDF writer. page = {w, h, images:[{bytes,pxW,pxH,x,y,w,h,shot?}], links:[{x,y,w,h,uri}]} (y from top)
+     `manifest` (optional) is embedded so the file can be imported back; see src/lib/archive.js. */
+  function writePdf(pages, manifest) {
     const objs = []; // objs[id] = array of Uint8Array|string
     let next = 3;
     const kids = [];
     const str = (s) => enc.encode(s);
+    const shotIds = []; // object numbers of the screenshot images, in page order
     const esc = (s) => s.replace(/[\\()]/g, '\\$&');
 
     for (const pg of pages) {
@@ -77,6 +79,7 @@ const PDFExport = (() => {
       const imgIds = pg.images.map(() => next++);
       const annotIds = pg.links.map(() => next++);
       kids.push(pageId);
+      pg.images.forEach((im, i) => { if (im.shot) shotIds.push(imgIds[i]); });
 
       pg.images.forEach((im, i) => {
         objs[imgIds[i]] = [
@@ -94,7 +97,15 @@ const PDFExport = (() => {
       const xo = pg.images.map((_, i) => `/Im${i} ${imgIds[i]} 0 R`).join(' ');
       objs[pageId] = [`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pg.w.toFixed(2)} ${pg.h.toFixed(2)}] /Resources << /XObject << ${xo} >> >> /Contents ${contentId} 0 R${annotIds.length ? ` /Annots [${annotIds.map((a) => a + ' 0 R').join(' ')}]` : ''} >>`];
     }
-    objs[1] = ['<< /Type /Catalog /Pages 2 0 R >>'];
+    let catalogExtra = '';
+    if (manifest) {
+      let k = 0;
+      manifest.series.forEach((s) => s.shots.forEach((x) => { x.image = shotIds[k++]; }));
+      const json = str(JSON.stringify(manifest));
+      objs[next] = [`<< /Type /LessonShotsData /Length ${json.length} >>\nstream\n`, json, '\nendstream'];
+      catalogExtra = ` /LessonShots ${next++} 0 R`;
+    }
+    objs[1] = [`<< /Type /Catalog /Pages 2 0 R${catalogExtra} >>`];
     objs[2] = [`<< /Type /Pages /Kids [${kids.map((k) => k + ' 0 R').join(' ')}] /Count ${kids.length} >>`];
 
     const chunks = [new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a])];
@@ -115,7 +126,7 @@ const PDFExport = (() => {
     return new Blob(chunks, { type: 'application/pdf' });
   }
 
-  /* groups: [{name, shots:[...]}]; opts: {notes, timestamps} */
+  /* groups: [{name, shots:[...]}]; opts: {notes, timestamps, manifest} */
   async function build(groups, opts, onProgress) {
     const A4L = { w: 841.89, h: 595.28 }, M = 28;
     const total = groups.reduce((n, g) => n + g.shots.length, 0);
@@ -147,13 +158,13 @@ const PDFExport = (() => {
         const bytes = new Uint8Array(await s.blob.arrayBuffer());
         const sc = Math.min(availW / s.w, (bottom - top) / s.h);
         const w = s.w * sc, h = s.h * sc;
-        page.images.push({ bytes, pxW: s.w, pxH: s.h, x: M + (availW - w) / 2, y: top + ((bottom - top) - h) / 2, w, h });
+        page.images.push({ shot: true, bytes, pxW: s.w, pxH: s.h, x: M + (availW - w) / 2, y: top + ((bottom - top) - h) / 2, w, h });
         pages.push(page);
         done++;
       }
     }
     onProgress && onProgress(total, total);
-    return writePdf(pages);
+    return writePdf(pages, opts.manifest);
   }
 
   return { build, fmtTime };

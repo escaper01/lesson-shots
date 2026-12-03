@@ -1,10 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, FileDown, Keyboard, Plus, Pencil, Trash2, X } from 'lucide-react';
+import { Camera, FileDown, Keyboard, Palette, Plus, Pencil, RotateCcw, Trash2, Upload, X } from 'lucide-react';
 import { api, DB, PDFExport, channel, btn, btnPrimary, btnDanger, field, ICON } from './lib/env.js';
-import ShotCard from './components/ShotCard.jsx';
+import ShotTile from './components/ShotTile.jsx';
+import ShotDetail from './components/ShotDetail.jsx';
+import ShortcutsDialog from './components/ShortcutsDialog.jsx';
+import ImportDialog from './components/ImportDialog.jsx';
+import ThemeDialog from './components/ThemeDialog.jsx';
+import { useTheme } from './lib/theme.js';
+import { buildManifest, buildZip, readArchive, saveImport, safeName } from './lib/archive.js';
 import Dialog from './components/Dialog.jsx';
 import ExportDialog from './components/ExportDialog.jsx';
 import Cropper from './components/Cropper.jsx';
+
+const SIZE = { min: 70, max: 380, step: 15, def: 130 };
 
 export default function App() {
   const [series, setSeries] = useState([]);
@@ -19,7 +27,15 @@ export default function App() {
   const [cropShot, setCropShot] = useState(null);
   const [drop, setDrop] = useState(null); // {id, pos}
   const dragId = useRef(null);
-  const listEnd = useRef(null);
+  const [imported, setImported] = useState(null); // parsed file awaiting a destination
+  const fileInput = useRef(null);
+  const [theme, setTheme] = useTheme();
+  const [showTheme, setShowTheme] = useState(false);
+  const [openId, setOpenId] = useState(null);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [thumbSize, setThumbSize] = useState(SIZE.def);
+  const [wheelZoom, setWheelZoom] = useState(true); // on by default
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
   const toastTimer = useRef(null);
 
   const notify = (msg, err) => {
@@ -44,7 +60,10 @@ export default function App() {
 
   useEffect(() => {
     refresh();
-    channel.onmessage = (e) => e.data?.type === 'changed' && refresh();
+    channel.onmessage = async (e) => {
+      if (e.data?.type !== 'changed') return;
+      await refresh(); window.scrollTo({ top: 0, behavior: 'smooth' }); // newest is on top
+    };
     const loadShortcut = async () => {
       try {
         const c = (await api.commands.getAll()).find((x) => x.name === 'capture-screenshot');
@@ -56,8 +75,29 @@ export default function App() {
     return () => window.removeEventListener('focus', loadShortcut);
   }, [refresh]);
 
+  /* grid size preferences */
+  useEffect(() => {
+    api.storage.local.get(['thumbSize', 'wheelZoom']).then((p) => {
+      if (p.thumbSize) setThumbSize(p.thumbSize);
+      if (p.wheelZoom === false) setWheelZoom(false);
+      setPrefsLoaded(true);
+    });
+  }, []);
+  useEffect(() => { if (prefsLoaded) api.storage.local.set({ thumbSize, wheelZoom }); }, [thumbSize, wheelZoom, prefsLoaded]);
+  useEffect(() => {
+    if (!wheelZoom) return;
+    const onWheel = (e) => {
+      if (!e.ctrlKey || !e.deltaY) return;
+      e.preventDefault(); // otherwise the browser zooms the whole panel
+      const d = e.deltaY < 0 ? SIZE.step : -SIZE.step;
+      setThumbSize((v) => Math.max(SIZE.min, Math.min(SIZE.max, v + d)));
+    };
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => window.removeEventListener('wheel', onWheel);
+  }, [wheelZoom]);
+
   const nameOf = (id) => series.find((s) => s.id === id)?.name || 'Series';
-  const setActive = async (id) => { await api.storage.local.set({ activeSeries: id }); setSelected(new Set()); await refresh(); };
+  const setActive = async (id) => { await api.storage.local.set({ activeSeries: id }); setSelected(new Set()); setOpenId(null); await refresh(); };
 
   /* series */
   const newSeries = async () => {
@@ -91,11 +131,6 @@ export default function App() {
     if (!ok) return;
     await DB.deleteShots(ids); await refresh(); notify('Deleted');
   };
-  const moveBy = async (i, d) => {
-    const j = i + d; if (j < 0 || j >= shots.length) return;
-    const ids = shots.map((s) => s.id); [ids[i], ids[j]] = [ids[j], ids[i]];
-    await DB.reorder(ids); await refresh();
-  };
   const select = (id, on) => setSelected((prev) => { const n = new Set(prev); on ? n.add(id) : n.delete(id); return n; });
   const [moveTarget, setMoveTarget] = useState('');
   const others = series.filter((s) => s.id !== activeId);
@@ -105,22 +140,49 @@ export default function App() {
     setSelected(new Set()); await refresh(); notify('Moved');
   };
 
-  /* drag & drop */
-  const dragOver = (e, id) => {
-    if (!dragId.current || dragId.current === id) return;
-    e.preventDefault();
-    const r = e.currentTarget.getBoundingClientRect();
-    setDrop({ id, pos: e.clientY < r.top + r.height / 2 ? 'top' : 'bottom' });
+  /* layout: newest capture is featured on top, older ones follow in the grid (newest first).
+     `shots` stays in PDF page order (oldest first), so the grid is shown reversed. */
+  const latest = shots.reduce((a, b) => (!a || b.created >= a.created ? b : a), null);
+  const older = shots.filter((s) => s !== latest).reverse();
+  const pageOf = (s) => shots.indexOf(s) + 1;
+  const toggleOpen = (id) => setOpenId((cur) => (cur === id ? null : id));
+  const setNote = (id, note) => {
+    setShots((prev) => prev.map((s) => (s.id === id ? { ...s, note } : s)));
+    DB.updateShot(id, { note });
   };
-  const dropOn = async (e, id) => {
-    e.preventDefault();
+
+  /* drag & drop (grid tiles only) */
+  const endDrag = () => { dragId.current = null; setDrop(null); };
+  const sideOf = (e) => {
     const r = e.currentTarget.getBoundingClientRect();
-    const before = e.clientY < r.top + r.height / 2;
-    const ids = shots.map((s) => s.id).filter((i) => i !== dragId.current);
-    ids.splice(ids.indexOf(id) + (before ? 0 : 1), 0, dragId.current);
-    dragId.current = null; setDrop(null);
-    await DB.reorder(ids); await refresh();
+    return e.clientX < r.left + r.width / 2 ? 'left' : 'right';
   };
+  const dragProps = (id) => ({
+    draggable: true,
+    onDragStart: (e) => { dragId.current = id; e.dataTransfer.setData('text/plain', id); e.dataTransfer.effectAllowed = 'move'; setOpenId(null); },
+    onDragOver: (e) => {
+      if (!dragId.current || dragId.current === id) return;
+      e.preventDefault(); setDrop({ id, pos: sideOf(e) });
+    },
+    onDragLeave: () => setDrop(null),
+    onDrop: async (e) => {
+      e.preventDefault();
+      const moved = dragId.current, side = sideOf(e);
+      endDrag();
+      if (!moved || moved === id) return;
+      const view = older.map((s) => s.id).filter((i) => i !== moved);
+      view.splice(view.indexOf(id) + (side === 'left' ? 0 : 1), 0, moved);
+      await DB.reorder([...view.reverse(), latest.id]); await refresh();
+    },
+    onDragEnd: endDrag,
+  });
+  const tile = (s, extra) => (
+    <ShotTile shot={s} page={pageOf(s)} open={openId === s.id} selected={selected.has(s.id)}
+      selecting={selected.size > 0} onOpen={toggleOpen} onSelect={select} {...extra} />
+  );
+  const detail = (s, preview) => (
+    <ShotDetail shot={s} preview={preview} onNote={setNote} onCrop={setCropShot} onDelete={deleteShots} onClose={() => setOpenId(null)} />
+  );
 
   /* capture */
   const capture = async () => {
@@ -128,10 +190,18 @@ export default function App() {
     try {
       const r = await api.runtime.sendMessage({ type: 'capture' });
       if (!r || r.error) return notify(r?.error || 'Capture failed', true);
-      await refresh(); notify('Captured');
-      setTimeout(() => listEnd.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }), 50);
+      setOpenId(null); await refresh(); notify('Captured');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (e) { notify(String(e.message || e), true); }
     finally { setBusy(false); }
+  };
+
+  const rewind = async (seconds = 2) => {
+    try {
+      const r = await api.runtime.sendMessage({ type: 'seek', seconds: -seconds });
+      if (!r || r.error) return notify(r?.error || 'Could not move the video', true);
+      notify(`Back ${seconds}s, now at ${PDFExport.fmtTime(r.time)}`);
+    } catch (e) { notify(String(e.message || e), true); }
   };
 
   const closePanel = async () => {
@@ -160,15 +230,39 @@ export default function App() {
     groups = groups.filter((g) => g.shots.length);
     if (!groups.length) return notify('Nothing to export', true);
     try {
-      const blob = await PDFExport.build(groups, { notes: o.notes, timestamps: o.timestamps }, (d, t) => notify(`Building PDF… ${d}/${t}`));
+      const opts = { notes: o.notes, timestamps: o.timestamps };
+      const blob = o.format === 'zip'
+        ? await buildZip(groups, opts, PDFExport.fmtTime)
+        : await PDFExport.build(groups, { ...opts, manifest: await buildManifest(groups, opts) }, (d, t) => notify(`Building PDF… ${d}/${t}`));
       const base = o.scope === 'all' ? 'All series' : nameOf(activeId);
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = `${base.replace(/[\\/:*?"<>|]+/g, '_')}-${new Date().toISOString().slice(0, 10)}.pdf`;
+      a.download = `${safeName(base, 80)}-${new Date().toISOString().slice(0, 10)}.${o.format}`;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-      notify('PDF saved to Downloads');
-    } catch (e) { notify('PDF failed: ' + (e.message || e), true); }
+      notify(`${o.format.toUpperCase()} saved to Downloads`);
+    } catch (e) { notify('Export failed: ' + (e.message || e), true); }
+  };
+
+  /* import */
+  const pickFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = ''; // allow picking the same file again
+    if (!file) return;
+    notify('Reading file…');
+    try { const parsed = await readArchive(file); setToast(null); setImported(parsed); }
+    catch (err) { notify(err.message || String(err), true); }
+  };
+  const doImport = async (choice) => {
+    const parsed = imported;
+    setImported(null);
+    if (!choice) return;
+    try {
+      const r = await saveImport(DB, parsed, { ...choice, currentId: activeId });
+      await setActive(r.seriesId);
+      window.scrollTo({ top: 0 });
+      notify(`Imported ${r.added}${r.duplicates ? `, ${r.duplicates} duplicate(s) skipped` : ''}`);
+    } catch (err) { await refresh(); notify('Import failed: ' + (err.message || err), true); }
   };
 
   /* crop */
@@ -184,10 +278,17 @@ export default function App() {
 
   return (
     <div className="min-h-screen">
-      <header className="sticky top-0 z-10 grid gap-2 border-b border-line bg-paper/95 p-2.5 backdrop-blur">
+      <header className="sticky top-0 z-10 grid grid-cols-1 gap-2 border-b border-line bg-paper/95 p-2.5 backdrop-blur">
         <div className="flex items-center gap-1.5">
           <span className="px-1 text-sm font-semibold tracking-tight text-brand">Lesson Shots</span>
           <span className="flex-1" />
+          <button className={btn} title="Colours and light/dark" aria-label="Appearance" onClick={() => setShowTheme(true)}>
+            <Palette size={ICON} />
+          </button>
+          <button className={btn} title="Import a PDF or ZIP exported by Lesson Shots" onClick={() => fileInput.current.click()}>
+            <Upload size={ICON} /> Import
+          </button>
+          <input ref={fileInput} type="file" accept=".pdf,.zip,application/pdf,application/zip" hidden onChange={pickFile} />
           <button className={btn} title="Close panel" aria-label="Close panel" onClick={closePanel}><X size={ICON} /></button>
         </div>
         <div className="flex items-center gap-1.5">
@@ -201,11 +302,14 @@ export default function App() {
         </div>
         <div className="flex items-center gap-1.5">
           <button className={`${btnPrimary} flex-1`} disabled={busy} onClick={capture}><Camera size={ICON} /> Capture frame</button>
-          <button className={btn} onClick={() => setExporting(true)}><FileDown size={ICON} /> PDF</button>
-          <button className={btn} title="Edit keyboard shortcut" onClick={openShortcuts}><Keyboard size={ICON} /></button>
+          <button className={btn} title="Go back 2 seconds in the video" aria-label="Go back 2 seconds in the video" onClick={() => rewind(2)}>
+            <RotateCcw size={ICON} /> 2s
+          </button>
+          <button className={btn} onClick={() => setExporting(true)}><FileDown size={ICON} /> Export</button>
+          <button className={btn} title="Shortcut settings" onClick={() => setShowShortcuts(true)}><Keyboard size={ICON} /></button>
         </div>
         <div className="text-xs text-muted">
-          {shortcut ? `Shortcut: ${shortcut} — use the keyboard button to change it` : 'No shortcut set — use the keyboard button to assign one.'}
+          {shortcut ? `Capture: ${shortcut}` : 'No capture shortcut set'}{wheelZoom && ' · Ctrl + wheel resizes the grid'}
         </div>
       {selected.size > 0 && (
         <div className="flex items-center gap-1.5 rounded-lg bg-brand-soft p-2">
@@ -220,16 +324,24 @@ export default function App() {
       )}
       </header>
 
-      <main className="grid gap-2.5 p-2.5">
-        {shots.map((s, i) => (
-          <ShotCard key={s.id} shot={s} index={i} selected={selected.has(s.id)}
-            dropHint={drop?.id === s.id ? drop.pos : null}
-            onSelect={select} onCrop={setCropShot} onMove={moveBy} onDelete={deleteShots}
-            onDragStart={(e, id) => { dragId.current = id; e.dataTransfer.setData('text/plain', id); e.dataTransfer.effectAllowed = 'move'; }}
-            onDragOver={dragOver} onDragLeave={() => setDrop(null)} onDrop={dropOn}
-            onDragEnd={() => { dragId.current = null; setDrop(null); }} />
-        ))}
-        <div ref={listEnd} />
+      <main className="grid grid-cols-1 gap-3 p-2.5">
+        {latest && (
+          <div className="mx-auto grid w-full max-w-[380px] gap-2">
+            {tile(latest, { featured: true, onDelete: deleteShots })}
+            {openId === latest.id && detail(latest, false)}
+          </div>
+        )}
+        {older.length > 0 && (
+          <div className="grid grid-flow-row-dense justify-center gap-2"
+            style={{ gridTemplateColumns: `repeat(auto-fill, min(${thumbSize}px, 100%))` }}>
+            {older.map((s) => (
+              <React.Fragment key={s.id}>
+                {tile(s, { dragProps: dragProps(s.id), dropHint: drop?.id === s.id ? drop.pos : null })}
+                {openId === s.id && detail(s, true)}
+              </React.Fragment>
+            ))}
+          </div>
+        )}
       </main>
       {!shots.length && (
         <div className="px-4 py-10 text-center text-muted">
@@ -238,10 +350,16 @@ export default function App() {
       )}
 
       {dlg && <Dialog cfg={dlg} onClose={closeDlg} />}
+      {showShortcuts && (
+        <ShortcutsDialog shortcut={shortcut} wheelZoom={wheelZoom} onWheelZoom={setWheelZoom}
+          onResetSize={() => setThumbSize(SIZE.def)} onEditCapture={openShortcuts} onClose={() => setShowShortcuts(false)} />
+      )}
+      {showTheme && <ThemeDialog theme={theme} onChange={setTheme} onClose={() => setShowTheme(false)} />}
+      {imported && <ImportDialog parsed={imported} currentName={nameOf(activeId)} currentCount={shots.length} onClose={doImport} />}
       {exporting && <ExportDialog currentCount={shots.length} selectedCount={selected.size} onClose={doExport} />}
       {cropShot && <Cropper shot={cropShot} onCancel={() => setCropShot(null)} onApply={applyCrop} onReset={resetCrop} onError={(m) => notify(m, true)} />}
       {toast && (
-        <div className={`fixed bottom-3.5 left-1/2 z-50 max-w-[90%] -translate-x-1/2 rounded-lg px-3.5 py-2 text-sm ${toast.err ? 'bg-danger text-white' : 'bg-ink text-paper'}`}>
+        <div className={`fixed bottom-3.5 left-1/2 z-50 max-w-[90%] -translate-x-1/2 rounded-lg px-3.5 py-2 text-sm ${toast.err ? 'bg-danger text-on-danger' : 'bg-ink text-paper'}`}>
           {toast.msg}
         </div>
       )}

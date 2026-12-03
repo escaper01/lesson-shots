@@ -1,26 +1,30 @@
 @import "tailwindcss";
 
-/* Palette: soft violet brand on a warm-lilac paper, coral for destructive actions. */
+/* Fallback colours (Nord) used until the saved theme is applied by src/lib/theme.js. */
 :root {
-  --paper: #faf9fd;
+  --paper: #eceff4;
   --surface: #ffffff;
-  --ink: #1f1b2e;
-  --muted: #7b7690;
-  --line: #e8e5f2;
-  --brand: #7c5cfc;
-  --brand-soft: #efeaff;
-  --danger: #f0506e;
+  --ink: #2e3440;
+  --muted: #4c566a;
+  --line: #d8dee9;
+  --brand: #5e81ac;
+  --brand-soft: #dfe7f1;
+  --danger: #bf616a;
+  --on-brand: #ffffff;
+  --on-danger: #ffffff;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --paper: #15131f;
-    --surface: #1e1b2b;
-    --ink: #f1eefb;
-    --muted: #9a95b3;
-    --line: #2e2a40;
-    --brand: #9a82ff;
-    --brand-soft: #2a2445;
-    --danger: #ff7a93;
+    --paper: #2e3440;
+    --surface: #3b4252;
+    --ink: #eceff4;
+    --muted: #b4bccd;
+    --line: #4c566a;
+    --brand: #88c0d0;
+    --brand-soft: #434c5e;
+    --danger: #e0858d;
+    --on-brand: #2e3440;
+    --on-danger: #2e3440;
   }
 }
 
@@ -33,6 +37,8 @@
   --color-brand: var(--brand);
   --color-brand-soft: var(--brand-soft);
   --color-danger: var(--danger);
+  --color-on-brand: var(--on-brand);
+  --color-on-danger: var(--on-danger);
 }
 
 @layer base {
